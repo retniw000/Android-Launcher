@@ -55,8 +55,9 @@ private val PlaceholderColor = Color(0x26FFFFFF)
 @Composable
 fun AppIconImage(app: AppEntry, icons: IconLoader, size: Dp = LauncherViewModel.ICON_SIZE_DP.dp) {
     // Cached icons render on the first frame; others are decoded off-thread then swapped in.
-    val bitmap by produceState(initialValue = icons.cached(app.key), app.key) {
-        if (value == null) value = icons.load(app)
+    val version = icons.version // changes when the icon pack changes
+    val bitmap by produceState(initialValue = icons.cached(app.key), app.key, version) {
+        value = icons.cached(app.key) ?: icons.load(app)
     }
     val image = bitmap
     if (image != null) {
