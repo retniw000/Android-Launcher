@@ -9,9 +9,14 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.retniw.launcher.data.AppEntry
+import com.retniw.launcher.data.AppItem
 import com.retniw.launcher.data.AppRepository
+import com.retniw.launcher.data.HomeItem
 import com.retniw.launcher.data.IconLoader
 import com.retniw.launcher.data.LauncherPrefs
+import com.retniw.launcher.data.Page
+import com.retniw.launcher.data.WidgetItem
+import com.retniw.launcher.data.rowsUsed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +34,8 @@ import kotlin.math.roundToInt
 data class UiState(
     val loaded: Boolean = false,
     val drawerApps: List<AppEntry> = emptyList(),
-    val homeApps: List<AppEntry> = emptyList(),
+    val appsByKey: Map<String, AppEntry> = emptyMap(),
+    val pages: List<Page> = listOf(emptyList()),
     val dockApps: List<AppEntry> = emptyList(),
     val hiddenApps: List<AppEntry> = emptyList(),
     val homeKeys: Set<String> = emptySet(),
@@ -47,23 +53,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
 
     private val apps = MutableStateFlow<List<AppEntry>?>(null)
-    private val home = MutableStateFlow(repo.home)
+    private val pages = MutableStateFlow(repo.pages)
     private val dock = MutableStateFlow(repo.dock)
     private val hidden = MutableStateFlow(repo.hidden)
 
     private val _prefs = MutableStateFlow(repo.readPrefs())
     val prefs: StateFlow<LauncherPrefs> = _prefs.asStateFlow()
 
-    val state: StateFlow<UiState> = combine(apps, home, dock, hidden) { all, h, d, hid ->
+    /** How many cell rows fit on a page on this screen; reported by the UI after layout. */
+    var pageRows: Int = 5
+        private set
+
+    val state: StateFlow<UiState> = combine(apps, pages, dock, hidden) { all, p, d, hid ->
         if (all == null) return@combine UiState()
         val byKey = all.associateBy { it.key }
         UiState(
             loaded = true,
             drawerApps = all.filter { it.key !in hid },
-            homeApps = h.mapNotNull { byKey[it] },
+            appsByKey = byKey,
+            pages = p,
             dockApps = d.mapNotNull { byKey[it] },
             hiddenApps = all.filter { it.key in hid },
-            homeKeys = h.toSet(),
+            homeKeys = p.flatten().filterIsInstance<AppItem>().mapTo(HashSet()) { it.key },
             dockKeys = d.toSet(),
         )
     }
@@ -88,7 +99,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     init {
         launcherApps.registerCallback(callback, Handler(Looper.getMainLooper()))
-        refresh()
+        viewModelScope.launch {
+            icons.setIconPack(_prefs.value.iconPack)
+            refresh()
+        }
     }
 
     private fun onPackage(packageName: String?) {
@@ -104,43 +118,116 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 setDock(withContext(Dispatchers.IO) { repo.defaultDock(loaded) })
             }
             apps.value = loaded
-            // Decode visible icons first, then everything else, off the main thread.
-            val visible = (home.value + dock.value).toSet()
+            // Decode what's on screen first, then everything else, off the main thread.
+            val visible = pages.value.flatten().filterIsInstance<AppItem>().mapTo(HashSet()) { it.key } + dock.value
             icons.prefetch(loaded.filter { it.key in visible })
             icons.prefetch(loaded)
         }
     }
 
-    // ---- Home / dock / hidden ----
+    fun setPageRows(rows: Int) {
+        pageRows = rows.coerceAtLeast(2)
+    }
 
-    /** @return false if the home screen is full. */
-    fun addToHome(key: String): Boolean {
-        if (key in home.value) return true
-        if (home.value.size >= MAX_HOME) return false
-        setHome(home.value + key)
+    // ---- Pages ----
+
+    private fun pageOf(id: String): Int = pages.value.indexOfFirst { page -> page.any { it.id == id } }
+
+    private fun fits(page: Page) = rowsUsed(page, COLUMNS) <= pageRows
+
+    /** Appends [item] to the first page from [startPage] that has room, adding a page if needed. */
+    private fun place(item: HomeItem, startPage: Int): Int {
+        val current = pages.value.toMutableList()
+        val start = startPage.coerceIn(0, current.lastIndex)
+        for (i in (start..current.lastIndex) + (0 until start)) {
+            val candidate = current[i] + item
+            if (fits(candidate)) {
+                current[i] = candidate
+                setPages(current)
+                return i
+            }
+        }
+        current.add(listOf(item))
+        setPages(current)
+        return current.lastIndex
+    }
+
+    /** @return the page the app is on. */
+    fun addToHome(key: String, startPage: Int = 0): Int {
+        val existing = pageOf(AppItem(key).id)
+        if (existing >= 0) return existing
         setDock(dock.value - key)
+        return place(AppItem(key), startPage)
+    }
+
+    fun removeFromHome(key: String) = removeItem(AppItem(key).id)
+
+    fun addWidget(widgetId: Int, rows: Int, startPage: Int): Int =
+        place(WidgetItem(widgetId, rows.coerceIn(1, pageRows)), startPage)
+
+    fun removeItem(id: String) {
+        setPages(pages.value.map { page -> page.filterNot { it.id == id } })
+    }
+
+    fun moveInPage(id: String, delta: Int) {
+        setPages(pages.value.map { page ->
+            val from = page.indexOfFirst { it.id == id }
+            if (from < 0) page else page.moved(from, delta)
+        })
+    }
+
+    /** @return false if the target page is full. */
+    fun moveToPage(id: String, delta: Int): Boolean {
+        val from = pageOf(id)
+        if (from < 0) return false
+        val target = from + delta
+        if (target < 0) return false
+        val current = pages.value.toMutableList()
+        val item = current[from].first { it.id == id }
+        if (target > current.lastIndex) current.add(emptyList())
+        val moved = current[target] + item
+        if (!fits(moved)) return false
+        current[from] = current[from].filterNot { it.id == id }
+        current[target] = moved
+        setPages(current)
         return true
     }
 
-    fun removeFromHome(key: String) = setHome(home.value - key)
+    /** @return false if there's no room to grow. */
+    fun resizeWidget(widgetId: Int, delta: Int): Boolean {
+        val id = WidgetItem(widgetId, 0).id
+        val p = pageOf(id)
+        if (p < 0) return false
+        val page = pages.value[p]
+        val updated = page.map {
+            if (it is WidgetItem && it.widgetId == widgetId) it.copy(rows = (it.rows + delta).coerceIn(1, pageRows)) else it
+        }
+        if (delta > 0 && !fits(updated)) return false
+        setPages(pages.value.toMutableList().also { it[p] = updated })
+        return true
+    }
+
+    // ---- Dock / hidden ----
 
     /** @return false if the dock is full. */
     fun addToDock(key: String): Boolean {
         if (key in dock.value) return true
         if (dock.value.size >= MAX_DOCK) return false
         setDock(dock.value + key)
-        setHome(home.value - key)
+        removeFromHome(key)
         return true
     }
 
     fun removeFromDock(key: String) = setDock(dock.value - key)
 
-    fun moveOnHome(key: String, delta: Int) = setHome(home.value.moved(key, delta))
-    fun moveInDock(key: String, delta: Int) = setDock(dock.value.moved(key, delta))
+    fun moveInDock(key: String, delta: Int) {
+        val from = dock.value.indexOf(key)
+        if (from >= 0) setDock(dock.value.moved(from, delta))
+    }
 
     fun hide(key: String) {
         setHidden(hidden.value + key)
-        setHome(home.value - key)
+        removeFromHome(key)
         setDock(dock.value - key)
     }
 
@@ -152,13 +239,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         repo.writePrefs(next)
     }
 
-    private fun setHome(v: List<String>) { home.value = v; repo.home = v }
+    fun setIconPack(packageName: String) {
+        updatePrefs { it.copy(iconPack = packageName) }
+        viewModelScope.launch {
+            icons.setIconPack(packageName)
+            apps.value?.let { icons.prefetch(it) }
+        }
+    }
+
+    /** Drops empty pages, but always keeps the first one. */
+    private fun setPages(v: List<Page>) {
+        val cleaned = v.filterIndexed { i, page -> i == 0 || page.isNotEmpty() }
+        pages.value = cleaned
+        repo.pages = cleaned
+    }
+
     private fun setDock(v: List<String>) { dock.value = v; repo.dock = v }
     private fun setHidden(v: Set<String>) { hidden.value = v; repo.hidden = v }
 
-    private fun List<String>.moved(key: String, delta: Int): List<String> {
-        val from = indexOf(key)
-        if (from < 0) return this
+    private fun <T> List<T>.moved(from: Int, delta: Int): List<T> {
         val to = (from + delta).coerceIn(0, lastIndex)
         if (to == from) return this
         return toMutableList().apply { add(to, removeAt(from)) }
@@ -170,8 +269,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         const val ICON_SIZE_DP = 52
+        const val CELL_HEIGHT_DP = 96
         const val COLUMNS = 4
-        const val MAX_HOME = 20
         const val MAX_DOCK = 5
     }
 }

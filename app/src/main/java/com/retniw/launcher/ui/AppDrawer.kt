@@ -19,6 +19,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -69,7 +79,9 @@ import com.retniw.launcher.data.LauncherPrefs
 import com.retniw.launcher.data.searchApps
 import kotlinx.coroutines.delay
 
-private val DrawerBackground = Color(0xE60E1217)
+// With real blur behind it the drawer can be far more transparent and still readable.
+private val DrawerOverBlur = Color(0x59080B10)
+private val DrawerNoBlur = Color(0xE60E1217)
 private val FieldShape = RoundedCornerShape(24.dp)
 private val FieldColor = Color(0x1FFFFFFF)
 private val FieldText = TextStyle(color = Color.White, fontSize = 16.sp)
@@ -80,6 +92,7 @@ fun AppDrawer(
     state: UiState,
     prefs: LauncherPrefs,
     icons: IconLoader,
+    blurActive: Boolean,
     onLaunch: (AppEntry) -> Unit,
     menu: (AppEntry) -> List<MenuAction>,
     onOpenSettings: () -> Unit,
@@ -149,7 +162,7 @@ fun AppDrawer(
     Column(
         Modifier
             .fillMaxSize()
-            .background(DrawerBackground)
+            .background(if (blurActive) DrawerOverBlur else DrawerNoBlur)
             // Swallow taps so they don't reach the home screen underneath.
             .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
             .systemBarsPadding()
@@ -233,21 +246,127 @@ fun AppDrawer(
             }
         }
 
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(COLUMNS),
-            modifier = Modifier
-                .weight(1f)
-                .nestedScroll(pullToClose),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        ) {
-            items(results, key = { it.key }, contentType = { 0 }) { app ->
-                AppCell(
-                    app = app,
-                    icons = icons,
-                    onClick = { launchApp(app) },
-                    menu = { menu(app) },
-                )
+        // A–Z scrubber: only when not searching (search results aren't alphabetical).
+        val sections = remember(results, query) { if (query.isBlank()) sectionIndex(results) else emptyList() }
+        val gridState = rememberLazyGridState()
+        val scope = rememberCoroutineScope()
+        val haptics = LocalHapticFeedback.current
+        var activeLetter by remember { mutableStateOf<Char?>(null) }
+
+        Box(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(COLUMNS),
+                    state = gridState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .nestedScroll(pullToClose),
+                    contentPadding = PaddingValues(start = 8.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
+                ) {
+                    items(results, key = { it.key }, contentType = { 0 }) { app ->
+                        AppCell(
+                            app = app,
+                            icons = icons,
+                            onClick = { launchApp(app) },
+                            menu = { menu(app) },
+                        )
+                    }
+                }
+                if (sections.size > 1) {
+                    LetterScrubber(
+                        letters = sections.map { it.first },
+                        active = activeLetter,
+                        onActive = { letter ->
+                            activeLetter = letter
+                            if (letter != null) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val index = sections.first { it.first == letter }.second
+                                scope.launch { gridState.scrollToItem(index) }
+                            }
+                        },
+                    )
+                }
             }
+            activeLetter?.let { letter ->
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(84.dp)
+                        .glass(CircleShape, LocalGlassTint.current, strength = 2f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(letter.toString(), style = TextStyle(color = Color.White, fontSize = 40.sp))
+                }
+            }
+        }
+    }
+}
+
+/** Section letter for an app label: its first letter, or '#' for digits/symbols. */
+private fun sectionOf(label: String): Char {
+    val c = label.firstOrNull()?.uppercaseChar() ?: return '#'
+    return if (c.isLetter()) c else '#'
+}
+
+/** (letter, index of first app with that letter), in list order. */
+private fun sectionIndex(apps: List<AppEntry>): List<Pair<Char, Int>> {
+    val out = ArrayList<Pair<Char, Int>>()
+    var last: Char? = null
+    apps.forEachIndexed { i, app ->
+        val s = sectionOf(app.label)
+        if (s != last && out.none { it.first == s }) out.add(s to i)
+        last = s
+    }
+    return out
+}
+
+@Composable
+private fun LetterScrubber(letters: List<Char>, active: Char?, onActive: (Char?) -> Unit) {
+    val currentLetters by rememberUpdatedState(letters)
+    val currentOnActive by rememberUpdatedState(onActive)
+    Column(
+        Modifier
+            .width(26.dp)
+            .fillMaxHeight()
+            .padding(vertical = 8.dp)
+            .pointerInput(Unit) {
+                var last: Char? = null
+                fun pick(y: Float) {
+                    val ls = currentLetters
+                    if (ls.isEmpty() || size.height == 0) return
+                    val i = (y / size.height * ls.size).toInt().coerceIn(0, ls.lastIndex)
+                    if (ls[i] != last) {
+                        last = ls[i]
+                        currentOnActive(ls[i])
+                    }
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    pick(down.position.y)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        pick(change.position.y)
+                    }
+                    last = null
+                    currentOnActive(null)
+                }
+            },
+        verticalArrangement = Arrangement.SpaceEvenly,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        for (letter in letters) {
+            Text(
+                letter.toString(),
+                style = TextStyle(
+                    color = if (letter == active) Color.White else Muted,
+                    fontSize = 11.sp,
+                    fontWeight = if (letter == active) FontWeight.Bold else FontWeight.Normal,
+                ),
+            )
         }
     }
 }

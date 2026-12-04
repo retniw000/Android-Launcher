@@ -16,6 +16,8 @@ data class LauncherPrefs(
     val swipeDownNotifications: Boolean = true,
     val autoKeyboard: Boolean = false,
     val autoLaunch: Boolean = true,
+    val nowPlaying: Boolean = true,
+    val iconPack: String = "",
 )
 
 class AppRepository(private val context: Context) {
@@ -52,9 +54,13 @@ class AppRepository(private val context: Context) {
         }.distinct()
     }
 
-    var home: List<String>
-        get() = getList(K_HOME)
-        set(value) = putList(K_HOME, value)
+    /** Home pages. Migrates the single v1 home list into page 1. */
+    var pages: List<Page>
+        get() = prefs.getString(K_PAGES, null)?.let(::decodePages)
+            ?: listOf(getList(K_HOME).map { AppItem(it) })
+        set(value) {
+            prefs.edit().putString(K_PAGES, encodePages(value)).apply()
+        }
 
     var dock: List<String>
         get() = getList(K_DOCK)
@@ -71,6 +77,8 @@ class AppRepository(private val context: Context) {
         swipeDownNotifications = prefs.getBoolean(K_SWIPE_DOWN, true),
         autoKeyboard = prefs.getBoolean(K_AUTO_KB, false),
         autoLaunch = prefs.getBoolean(K_AUTO_LAUNCH, true),
+        nowPlaying = prefs.getBoolean(K_NOW_PLAYING, true),
+        iconPack = prefs.getString(K_ICON_PACK, "").orEmpty(),
     )
 
     fun writePrefs(p: LauncherPrefs) {
@@ -79,6 +87,8 @@ class AppRepository(private val context: Context) {
             .putBoolean(K_SWIPE_DOWN, p.swipeDownNotifications)
             .putBoolean(K_AUTO_KB, p.autoKeyboard)
             .putBoolean(K_AUTO_LAUNCH, p.autoLaunch)
+            .putBoolean(K_NOW_PLAYING, p.nowPlaying)
+            .putString(K_ICON_PACK, p.iconPack)
             .apply()
     }
 
@@ -91,11 +101,14 @@ class AppRepository(private val context: Context) {
 
     private companion object {
         const val K_HOME = "home"
+        const val K_PAGES = "pages_v2"
         const val K_DOCK = "dock"
         const val K_HIDDEN = "hidden"
         const val K_LOCK = "double_tap_lock"
         const val K_SWIPE_DOWN = "swipe_down_notifications"
         const val K_AUTO_KB = "auto_keyboard"
         const val K_AUTO_LAUNCH = "auto_launch"
+        const val K_NOW_PLAYING = "now_playing"
+        const val K_ICON_PACK = "icon_pack"
     }
 }

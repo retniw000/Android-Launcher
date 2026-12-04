@@ -50,6 +50,9 @@ object SystemActions {
 
     fun openHomeSettings(context: Context) = open(context, Intent(Settings.ACTION_HOME_SETTINGS))
 
+    fun openNotificationAccessSettings(context: Context) =
+        open(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+
     fun openAccessibilitySettings(context: Context) = open(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 
     fun pickWallpaper(context: Context) =
