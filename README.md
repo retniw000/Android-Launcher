@@ -6,21 +6,30 @@ A small, fast home-screen launcher for Android 8.0+ (Kotlin + Jetpack Compose).
 
 ## Features
 
-- **Icon grid + dock** — up to 20 pinned apps in a 4-column grid, plus a 5-app dock.
-  The dock is pre-filled with your phone, messages, browser and camera apps on first run.
-- **Clock, date, battery** — tap the clock for alarms, the date for your calendar, the battery for usage.
-- **App drawer with search** — swipe up. Matches name prefixes, words and initials (`gm` → Google Maps).
-  Press Enter to open the top result, or search the web when nothing matches.
-  Optionally opens the app as soon as only one match is left.
+- **Frosted glass look** — the drawer, settings and widget picker blur your wallpaper for real on
+  Android 12+. The dock and clock card use frosted glass tinted to match your wallpaper.
+- **Clock card** — time, date, battery, and **now playing** (song, album art, previous/play/next).
+  Tap the time for alarms, the date for your calendar, the song to open the player.
+- **Swipeable home pages** — 4-column app grid plus a 5-app dock (pre-filled on first run).
+- **Widgets** — long-press empty space → *Add widget*. Long-press a widget to make it taller or
+  shorter, move it, or remove it.
+- **App drawer** — swipe up. Search matches name prefixes, words and initials (`gm` → Google Maps).
+  Use the **A–Z scrubber** on the right to jump to a letter.
+- **Icon packs** — any pack made for Nova, Lawnchair or ADW (settings → Icon pack).
 - **Hide apps** — long-press an app in the drawer → *Hide*. Unhide from settings.
 - **Gestures**
   | Gesture | Action |
   |---|---|
   | Swipe up | Open the app drawer |
+  | Swipe left / right | Change home page |
   | Swipe down | Pull down notifications |
   | Double-tap empty space | Lock the screen (optional) |
-  | Long-press empty space | Launcher settings |
-  | Long-press an app | Add/remove, move, hide, app info, uninstall |
+  | Long-press empty space | Settings, add widget, wallpaper |
+  | Long-press an app or widget | Move, resize, hide, app info, uninstall |
+
+**Permissions are optional:** notification access only lets the launcher read the active media
+session for *now playing* (it never reads your notifications). Accessibility is used only for
+double-tap to lock.
 
 ## Install
 
@@ -46,6 +55,11 @@ Turn it on in launcher settings; Android will ask you to enable **Launcher** und
 - **Search allocates nothing per keystroke** — lowercase labels, words and initials are computed
   once per app.
 - The home grid is a plain non-scrolling layout; only the drawer uses a lazy grid with stable keys.
+- Blur is animated outside of Compose (no recomposition per frame), and glass panels are flat
+  draws with no offscreen layers.
+- Widgets get size updates only when their size actually changes; widget previews in the picker
+  are decoded lazily as you scroll.
+- Now playing and battery are callback-driven and stop listening while an app is open.
 - No images, fonts, analytics, network permission or third-party libraries beyond AndroidX.
 
 ## Stable signing (recommended)
