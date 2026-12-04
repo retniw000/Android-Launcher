@@ -1,0 +1,3 @@
+# Pre-compile every method of the launcher's own code (the app is small, so this is cheap).
+HSPLcom/retniw/launcher/**->**(**)**
+Lcom/retniw/launcher/**;

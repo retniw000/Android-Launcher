@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Launcher</string>
+    <string name="lock_service_desc">Lets Launcher lock your screen when you double-tap an empty part of the home screen. It does not read or collect anything on your screen.</string>
+</resources>
